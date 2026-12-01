@@ -898,3 +898,900 @@ export default function App() {
   ]);
 
   const handleMapClick = useCallback(
+async (coords: LatLng) => {
+      if (!pickTarget) return;
+      const target = pickTarget;
+      setPickTarget(null);
+
+      if (target === 'ins_start') {
+        setInsCoordInput(`${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
+        setVehiclePos(coords);
+        setInsState((s) => ({
+          ...s,
+          stepsCount: 0,
+          distanceTraveledM: 0,
+          estimatedDriftM: 0,
+          track: [[coords.lng, coords.lat]],
+        }));
+        return;
+      }
+
+      const place = await reverseGeocode(coords.lat, coords.lng);
+      if (target === 'origin') {
+        setOrigin(place);
+        setOriginInput(place.name);
+      } else {
+        setDestination(place);
+        setDestInput(place.name);
+      }
+    },
+    [pickTarget]
+  );
+
+  const handleUseCenterCoords = useCallback((coords: LatLng) => {
+    setInsCoordInput(`${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
+    setVehiclePos(coords);
+    if (insStateRef.current.active) {
+      setInsState((s) => ({
+        ...s,
+        stepsCount: 0,
+        distanceTraveledM: 0,
+        estimatedDriftM: 0,
+        track: [[coords.lng, coords.lat]],
+      }));
+    } else {
+      setOrigin({
+        lat: coords.lat,
+        lng: coords.lng,
+        name: `Точка (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`,
+      });
+      setOriginInput(`${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`);
+    }
+  }, []);
+
+  const handleSelectSearchPlace = (place: PlacePoint) => {
+    if (searchingFor === 'origin') {
+      setOrigin(place);
+      setOriginInput(place.name);
+    } else if (searchingFor === 'destination') {
+      setDestination(place);
+      setDestInput(place.name);
+    }
+    setSearchingFor(null);
+    setSearchResults([]);
+  };
+
+  const handleSearchPoi = async (cat: PoiCategory) => {
+    const center = destination || vehiclePos;
+    setPoiLoading(true);
+    try {
+      const results = await fetchNearbyPois(center.lat, center.lng, cat);
+      setPois(results);
+    } finally {
+      setPoiLoading(false);
+    }
+  };
+
+  const handleSelectPoiAsDestination = useCallback((poi: PoiPlace) => {
+    setDestination({ lat: poi.lat, lng: poi.lng, name: poi.name });
+    setDestInput(poi.name);
+  }, []);
+
+  const handleStartSimulation = () => {
+    if (!route) return;
+    if (simRunning) {
+      setSimRunning(false);
+      setNavSource('gps');
+      setCurrentSpeedKmh(0);
+      return;
+    }
+    setInsState((s) => ({ ...s, active: false }));
+    setNavSource('sim');
+    simProgressRef.current = 0;
+    prevSpeedRef.current = 0;
+    lastSpokenStepRef.current = -1;
+    setActiveStepIndex(0);
+    setAccelTimer({
+      status: 'armed',
+      startTime: null,
+      time0to60: null,
+      time0to100: null,
+      maxSpeedKmh: 0,
+      peakAccelG: 0,
+      peakBrakeG: 0,
+      peakLatG: 0,
+    });
+    setFollowVehicle(true);
+    setSimRunning(true);
+    if (route.steps[0]) {
+      speakCue(route.steps[0].instruction);
+    }
+  };
+
+  const handleArmAccelTimer = () => {
+    setAccelTimer({
+      status: 'armed',
+      startTime: null,
+      time0to60: null,
+      time0to100: null,
+      maxSpeedKmh: 0,
+      peakAccelG: 0,
+      peakBrakeG: 0,
+      peakLatG: 0,
+    });
+  };
+
+  const nextStep = useMemo(() => {
+    if (!route || route.steps.length === 0) return null;
+    return route.steps[Math.min(activeStepIndex, route.steps.length - 1)];
+  }, [route, activeStepIndex]);
+
+  const handleToggleCameras = useCallback(async () => {
+    const next = !camerasEnabled;
+    setCamerasEnabled(next);
+    if (next) {
+      const center = destination || vehiclePosRef.current;
+      const cams = await fetchOsmSpeedCameras(center.lat, center.lng, 6000);
+      setCameras(cams);
+    }
+  }, [camerasEnabled, destination]);
+
+  return (
+    <div className="min-h-[100dvh] h-[100dvh] flex flex-col bg-slate-50 dark:bg-[#060907] text-slate-900 dark:text-slate-100 overflow-hidden">
+      {/* Top Bar Contract: 3 zones */}
+      <header className="h-14 shrink-0 px-4 lg:px-6 border-b border-slate-200 dark:border-emerald-950/80 bg-white dark:bg-[#0B110D] flex items-center justify-between gap-4 lg:gap-8 z-20">
+        <a
+          href="#top"
+          onClick={(e) => {
+            e.preventDefault();
+            setActiveTab('navigation');
+          }}
+          className="text-sm sm:text-base lg:text-lg font-bold tracking-tight text-slate-900 dark:text-emerald-400 whitespace-nowrap shrink-0 truncate"
+        >
+          iField Navigator Pulse
+        </a>
+
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+          <button
+            type="button"
+            onClick={() => setActiveTab('navigation')}
+            className={`whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
+              activeTab === 'navigation'
+                ? 'border-emerald-500 text-slate-900 dark:text-white'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Навигатор и INS
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('telemetry')}
+            className={`whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
+              activeTab === 'telemetry'
+                ? 'border-emerald-500 text-slate-900 dark:text-white'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Телеметрия и ямы
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('elevation')}
+            className={`whitespace-nowrap shrink-0 transition-colors py-1 border-b-2 ${
+              activeTab === 'elevation'
+                ? 'border-emerald-500 text-slate-900 dark:text-white'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            Рельеф и ветер
+          </button>
+          <button
+            type="button"
+            onClick={() => setHudOpen(true)}
+            className="whitespace-nowrap shrink-0 text-slate-500 dark:text-slate-400 hover:text-emerald-400 transition-colors py-1"
+          >
+            HUD-проекция
+          </button>
+        </nav>
+
+        <div className="shrink-0">
+          <button
+            type="button"
+            onClick={enableGpsAndSensors}
+            className={`min-h-[38px] px-3 sm:px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              sensors.gpsActive || sensors.motionActive
+                ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                : 'bg-emerald-600 text-white hover:bg-emerald-500'
+            }`}
+          >
+            {sensors.gpsActive
+              ? 'GPS + Датчики'
+              : sensors.motionActive
+              ? 'Датчики: Вкл'
+              : 'Включить GPS'}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Split Workspace */}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
+        {/* Left Tactical Instrument Console */}
+        <aside
+          className={`w-full lg:w-[415px] shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-emerald-950/80 bg-white dark:bg-[#0B110D] flex flex-col min-h-0 transition-all ${
+            mobilePanelCollapsed ? 'max-h-[48px] lg:max-h-none' : 'max-h-[48dvh] lg:max-h-none'
+          }`}
+        >
+          {/* Status & Action Ribbon */}
+          <div className="px-4 py-2 border-b border-slate-200 dark:border-emerald-950/80 flex items-center justify-between gap-2 text-xs shrink-0">
+            <div className="flex items-center gap-2 font-mono tabular-nums min-w-0">
+              <span
+                className={`truncate ${
+                  navSource === 'sim' && simRunning
+                    ? 'text-cyan-400 font-semibold'
+                    : insState.active
+                    ? 'text-amber-400 font-semibold'
+                    : sensors.gpsActive
+                    ? 'text-emerald-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {simRunning
+                  ? '● Тест-драйв'
+                  : insState.active
+                  ? '● Без GPS (INS)'
+                  : sensors.gpsActive
+                  ? `● GPS ±${sensors.gpsAccuracyM ?? 0} м`
+                  : 'Ожидание GPS'}
+              </span>
+              <span className="text-slate-500">·</span>
+              <span className="font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                {Math.round(currentSpeedKmh)} км/ч
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleStartSimulation}
+                disabled={!route}
+                className={`min-h-[30px] inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                  simRunning
+                    ? 'bg-rose-500/15 text-rose-400 border border-rose-500/40'
+                    : 'bg-slate-100 dark:bg-[#111A14] text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-emerald-900/60 hover:border-emerald-500'
+                }`}
+              >
+                {simRunning ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                <span>{simRunning ? 'Стоп' : 'Тест'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setProModalOpen(true)}
+                aria-label="Telegram Stars Pro"
+                title="Pro-доступ за Telegram Stars"
+                className={`min-h-[30px] inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors ${
+                  tgContext.isPro
+                    ? 'border-emerald-500/60 text-emerald-400 bg-emerald-500/10'
+                    : 'border-amber-500/40 text-amber-400 bg-amber-500/10 hover:bg-amber-500/20'
+                }`}
+              >
+                <Star className="w-3 h-3" />
+                <span>{tgContext.isPro ? 'Pro' : 'Stars'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setVoiceEnabled((v) => !v)}
+                aria-label="Голосовые подсказки"
+                className={`min-h-[30px] min-w-[30px] flex items-center justify-center rounded-md border transition-colors ${
+                  voiceEnabled
+                    ? 'border-emerald-500/50 text-emerald-400 bg-emerald-500/10'
+                    : 'border-slate-200 dark:border-emerald-900/60 text-slate-400'
+                }`}
+              >
+                {voiceEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMobilePanelCollapsed((c) => !c)}
+                aria-label="Свернуть или развернуть панель"
+                className="lg:hidden min-h-[30px] min-w-[30px] flex items-center justify-center rounded-md border border-slate-200 dark:border-emerald-900/60 text-slate-400 hover:text-white"
+              >
+                {mobilePanelCollapsed ? (
+                  <ChevronDown className="w-4 h-4" />
+                ) : (
+                  <ChevronUp className="w-4 h-4" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Scrollable Console Body */}
+          <div
+            className={`flex-1 overflow-y-auto cockpit-scroll p-4 space-y-4 ${
+              mobilePanelCollapsed ? 'hidden lg:block' : 'block'
+            }`}
+          >
+            {activeTab === 'navigation' && (
+              <div className="space-y-4">
+                {/* GPS-Free Inertial Dead Reckoning Card (INS) */}
+                <div className="rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#101913] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-emerald-300">
+                      <Compass className="w-4 h-4 text-amber-400" />
+                      <span>Навигация без GPS (Датчики INS)</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={toggleInsMode}
+                      className={`min-h-[30px] px-2.5 py-1 rounded text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        insState.active
+                          ? 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                          : 'bg-emerald-600 text-white hover:bg-emerald-500'
+                      }`}
+                    >
+                      {insState.active ? 'Выключить INS' : 'Запустить без GPS'}
+                    </button>
+                  </div>
+
+                  {/* Manual Starting Coordinates Input */}
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={insCoordInput}
+                      onChange={(e) => setInsCoordInput(e.target.value)}
+                      placeholder="Широта, Долгота (напр. 55.7099, 37.5425)"
+                      className="flex-1 h-9 px-2.5 rounded bg-white dark:bg-[#080D0A] border border-slate-200 dark:border-emerald-900/60 text-xs font-mono tabular-nums focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPickTarget((cur) => (cur === 'ins_start' ? null : 'ins_start'))
+                      }
+                      title="Указать свою точку старта на карте"
+                      className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded border transition-colors ${
+                        pickTarget === 'ins_start'
+                          ? 'bg-amber-500 text-slate-950 border-amber-400'
+                          : 'bg-white dark:bg-[#080D0A] border-slate-200 dark:border-emerald-900/60 text-slate-400 hover:text-emerald-400'
+                      }`}
+                    >
+                      <Crosshair className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Mode Switch: PDR Steps vs Vehicle ZUPT */}
+                  <div className="grid grid-cols-2 gap-1 p-0.5 rounded bg-slate-200/70 dark:bg-[#080D0A] border border-slate-200 dark:border-emerald-950">
+                    {(
+                      [
+                        { id: 'pdr', label: 'Пешком (Шаги + Компас)' },
+                        { id: 'vehicle', label: 'Авто (Инерция ZUPT)' },
+                      ] as Array<{ id: InsMode; label: string }>
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setInsState((s) => ({ ...s, mode: m.id }))}
+                        className={`py-1.5 px-2 rounded text-[11px] font-medium transition-colors ${
+                          insState.mode === m.id
+                            ? 'bg-emerald-500 text-slate-950 font-semibold'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {insState.mode === 'pdr' && (
+                    <div className="flex items-center justify-between gap-3 text-[11px]">
+                      <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        Длина шага:
+                      </span>
+                      <input
+                        type="range"
+                        min={0.55}
+                        max={0.95}
+                        step={0.05}
+                        value={insState.stepLengthM}
+                        onChange={(e) =>
+                          setInsState((s) => ({
+                            ...s,
+                            stepLengthM: parseFloat(e.target.value),
+                          }))
+                        }
+                        className="flex-1 accent-emerald-500"
+                      />
+                      <span className="font-mono tabular-nums text-emerald-400">
+                        {insState.stepLengthM.toFixed(2)} м
+                      </span>
+                    </div>
+                  )}
+
+                  {insState.active && (
+                    <div className="pt-2 border-t border-slate-200 dark:border-emerald-950 space-y-2">
+                      <div className="grid grid-cols-3 gap-2 text-xs">
+                        <div>
+                          <div className="text-[10px] text-slate-500">Шаги / Путь</div>
+                          <div className="font-mono font-bold tabular-nums text-emerald-400">
+                            {insState.stepsCount} · {insState.distanceTraveledM.toFixed(1)} м
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-500">Компас</div>
+                          <div className="font-mono font-bold tabular-nums text-white">
+                            {Math.round(insState.compassHeadingDeg ?? vehicleHeading)}°
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-500">Дрейф ~</div>
+                          <div className="font-mono font-bold tabular-nums text-amber-400">
+                            ±{insState.estimatedDriftM.toFixed(1)} м
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            advanceInsByStep(
+                              insState.stepLengthM * 5,
+                              insState.compassHeadingDeg ?? vehicleHeading,
+                              5.2
+                            )
+                          }
+                          className="flex-1 py-1.5 px-2 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-medium hover:bg-emerald-500 hover:text-slate-950 transition-colors"
+                        >
+                          Тест +5 шагов по азимуту
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsed = parseManualCoords(insCoordInput) || vehiclePos;
+                            setVehiclePos(parsed);
+                            setInsState((s) => ({
+                              ...s,
+                              stepsCount: 0,
+                              distanceTraveledM: 0,
+                              estimatedDriftM: 0,
+                              track: [[parsed.lng, parsed.lat]],
+                            }));
+                          }}
+                          className="p-1.5 rounded border border-slate-700 text-slate-300 hover:border-amber-400"
+                          title="Сбросить INS-трек"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Travel Mode Segmented Control */}
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-100 dark:bg-[#101913] border border-slate-200 dark:border-emerald-900/60">
+                  {(
+                    [
+                      { id: 'driving', label: 'Авто', icon: Car },
+                      { id: 'cycling', label: 'Вело', icon: Bike },
+                      { id: 'walking', label: 'Пешком', icon: Footprints },
+                    ] as const
+                  ).map((m) => {
+                    const Icon = m.icon;
+                    const active = travelMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setTravelMode(m.id)}
+                        className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-emerald-500 text-slate-950 font-semibold'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{m.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Origin & Destination Inputs */}
+                <div className="space-y-2 relative">
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <MapPin className="w-3.5 h-3.5 text-emerald-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={originInput}
+                        onFocus={() => setSearchingFor('origin')}
+                        onChange={(e) => {
+                          setSearchingFor('origin');
+                          setOriginInput(e.target.value);
+                        }}
+                        placeholder="Откуда (адрес или место)..."
+                        className="w-full h-10 pl-8 pr-3 rounded-lg text-xs bg-slate-50 dark:bg-[#080D0A] border border-slate-200 dark:border-emerald-900/60 focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPickTarget((cur) => (cur === 'origin' ? null : 'origin'))
+                      }
+                      title="Выбрать точку старта на карте"
+                      className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border transition-colors ${
+                        pickTarget === 'origin'
+                          ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                          : 'bg-slate-50 dark:bg-[#080D0A] border-slate-200 dark:border-emerald-900/60 text-slate-400 hover:text-emerald-400'
+                      }`}
+                    >
+                      <Crosshair className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <Search className="w-3.5 h-3.5 text-amber-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={destInput}
+                        onFocus={() => setSearchingFor('destination')}
+                        onChange={(e) => {
+                          setSearchingFor('destination');
+                          setDestInput(e.target.value);
+                        }}
+                        placeholder="Куда (город, объект)..."
+                        className="w-full h-10 pl-8 pr-3 rounded-lg text-xs bg-slate-50 dark:bg-[#080D0A] border border-slate-200 dark:border-emerald-900/60 focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPickTarget((cur) =>
+                          cur === 'destination' ? null : 'destination'
+                        )
+                      }
+                      title="Выбрать цель на карте"
+                      className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border transition-colors ${
+                        pickTarget === 'destination'
+                          ? 'bg-amber-500 text-slate-950 border-amber-400'
+                          : 'bg-slate-50 dark:bg-[#080D0A] border-slate-200 dark:border-emerald-900/60 text-slate-400 hover:text-amber-400'
+                      }`}
+                    >
+                      <Crosshair className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {searchingFor && searchResults.length > 0 && (
+                    <div className="absolute left-0 right-0 top-[88px] z-30 rounded-lg border border-slate-200 dark:border-emerald-800 bg-white dark:bg-[#0B110D] shadow-xl divide-y divide-slate-200 dark:divide-emerald-950 max-h-52 overflow-y-auto">
+                      {searchResults.map((item, idx) => (
+                        <button
+                          key={`${item.lat}-${item.lng}-${idx}`}
+                          type="button"
+                          onClick={() => handleSelectSearchPlace(item)}
+                          className="w-full text-left px-3 py-2.5 hover:bg-slate-100 dark:hover:bg-[#132018] transition-colors"
+                        >
+                          <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {item.name}
+                          </div>
+                          {item.subtitle && (
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {item.subtitle}
+                            </div>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Quick Presets */}
+                <div className="flex flex-wrap gap-1.5">
+                  {PRESET_ROUTES.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setOrigin(preset.origin);
+                        setDestination(preset.destination);
+                        setOriginInput(preset.origin.name);
+                        setDestInput(preset.destination.name);
+                        setSearchingFor(null);
+                      }}
+                      className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-[#101913] border border-slate-200 dark:border-emerald-900/60 text-slate-700 dark:text-slate-300 hover:border-emerald-500 transition-colors"
+                    >
+                      {preset.label.split(':')[0]}
+                    </button>
+                  ))}
+                </div>
+
+                {routeLoading && (
+                  <div className="p-3 rounded-lg border border-slate-200 dark:border-emerald-900/60 text-xs text-slate-500">
+                    Расчёт маршрута и профиля высот...
+                  </div>
+                )}
+
+                {routeError && (
+                  <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-xs text-rose-400">
+                    {routeError}
+                  </div>
+                )}
+
+                {(sensors.gpsError || sensors.motionError) && (
+                  <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs text-amber-300">
+                    {sensors.gpsError || sensors.motionError}
+                  </div>
+                )}
+
+                {route && !routeLoading && (
+                  <div className="rounded-lg border border-slate-200 dark:border-emerald-900/60 bg-slate-50 dark:bg-[#101913] p-3 space-y-3">
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">Дистанция</div>
+                        <div className="font-mono font-bold tabular-nums text-base text-slate-900 dark:text-white">
+                          {formatDistance(remainingDistanceM ?? route.distanceM)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">Время</div>
+                        <div className="font-mono font-bold tabular-nums text-base text-emerald-400">
+                          {formatDuration(route.durationS)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">Набор</div>
+                        <div className="font-mono font-bold tabular-nums text-sm text-amber-400">
+                          +{route.totalAscentM} м
+                        </div>
+                      </div>
+                    </div>
+
+                    {nextStep && (
+                      <div className="pt-2.5 border-t border-slate-200 dark:border-emerald-950">
+                        <div className="flex items-center justify-between text-[11px] text-emerald-400 font-mono tabular-nums">
+                          <span>Следующий манёвр</span>
+                          <span>
+                            {distanceToStepM !== null
+                              ? formatDistance(distanceToStepM)
+                              : formatDistance(nextStep.distanceM)}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-white">
+                          {nextStep.instruction}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="max-h-36 overflow-y-auto cockpit-scroll divide-y divide-slate-200 dark:divide-emerald-950 pt-1">
+                      {route.steps.slice(0, 12).map((step, i) => (
+                        <div
+                          key={i}
+                          className={`py-1.5 flex items-center justify-between gap-2 text-xs ${
+                            i === activeStepIndex
+                              ? 'text-emerald-400 font-semibold'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          <span className="truncate">{step.instruction}</span>
+                          <span className="font-mono text-[11px] tabular-nums shrink-0">
+                            {formatDistance(step.distanceM)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === 'telemetry' && (
+              <div className="space-y-5">
+                <GMeterGauge
+                  gx={currentGx}
+                  gy={currentGy}
+                  peakLatG={accelTimer.peakLatG}
+                  peakAccelG={accelTimer.peakAccelG}
+                  peakBrakeG={accelTimer.peakBrakeG}
+                  pitchDeg={currentPitchDeg}
+                  rollDeg={currentRollDeg}
+                  trail={gTrail}
+                />
+                <div className="pt-3 border-t border-slate-200 dark:border-emerald-950">
+                  <TelemetryCharts
+                    samples={samples}
+                    potholes={potholes}
+                    accelTimer={accelTimer}
+                    potholeThreshold={potholeThreshold}
+                    onChangeThreshold={setPotholeThreshold}
+                    onManualPothole={() =>
+                      registerPothole(
+                        vehiclePos.lat,
+                        vehiclePos.lng,
+                        potholeThreshold + 1.5,
+                        currentSpeedKmh,
+                        'manual'
+                      )
+                    }
+                    onArmAccelTimer={handleArmAccelTimer}
+                    onExportCsv={() => exportTelemetryCsv(samples, potholes)}
+                    onExportGpx={() =>
+                      exportTrackGpx(
+                        samples,
+                        `${origin?.name || 'Start'} - ${destination?.name || 'Finish'}`
+                      )
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'elevation' && (
+              <ElevationWeatherPanel
+                route={route}
+                weather={weather}
+                weatherLoading={weatherLoading}
+                vehicleHeading={vehicleHeading}
+                pois={pois}
+                poiLoading={poiLoading}
+                onSearchPoi={handleSearchPoi}
+                onSelectPoiAsDestination={handleSelectPoiAsDestination}
+              />
+            )}
+          </div>
+        </aside>
+
+        {/* Main Tactical Map Viewport */}
+        <main className="flex-1 min-h-0 relative flex flex-col">
+          <div className="flex-1 min-h-0 relative">
+            <MapStage
+              origin={origin}
+              destination={destination}
+              route={route}
+              insTrack={insState.track}
+              vehiclePos={vehiclePos}
+              vehicleHeading={vehicleHeading}
+              potholes={potholes}
+              pois={pois}
+              cameras={cameras}
+              camerasEnabled={camerasEnabled}
+              is3D={is3D}
+              followVehicle={followVehicle}
+              mapLayer={mapLayer}
+              pickTarget={pickTarget}
+              onChangeMapLayer={setMapLayer}
+              onToggleCameras={handleToggleCameras}
+              onMapClick={handleMapClick}
+              onUseCenterCoords={handleUseCenterCoords}
+              onSelectPoiAsDestination={handleSelectPoiAsDestination}
+              onFocusToggle3D={() => setIs3D((v) => !v)}
+              onFocusToggleFollow={() => setFollowVehicle((v) => !v)}
+              onRecenter={() => setFollowVehicle(true)}
+            />
+
+            {recentPothole && (
+              <div className="absolute top-20 left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-lg bg-[#0B110D]/95 border border-amber-500 text-amber-300 text-xs font-semibold shadow-xl backdrop-blur-md whitespace-nowrap">
+                Зафиксирована неровность: {recentPothole.peakDeltaMs2.toFixed(1)} м/с²
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Tactical Telemetry Ribbon Below Map */}
+          <div className="hidden lg:grid grid-cols-5 gap-4 px-5 py-2.5 border-t border-slate-200 dark:border-emerald-950/80 bg-white dark:bg-[#0B110D] text-xs">
+            <div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Скорость</div>
+              <div className="font-mono font-bold tabular-nums text-sm text-emerald-400">
+                {Math.round(currentSpeedKmh)} км/ч
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Азимут / Д.У.</div>
+              <div className="font-mono font-bold tabular-nums text-sm">
+                {String(Math.round(vehicleHeading)).padStart(3, '0')}° · {degToMils(vehicleHeading)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Высота / Уклон</div>
+              <div className="font-mono font-bold tabular-nums text-sm">
+                {Math.round(currentAltitudeM)} м ·{' '}
+                {currentSlopePercent > 0
+                  ? `+${currentSlopePercent.toFixed(1)}`
+                  : currentSlopePercent.toFixed(1)}
+                %
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">Ямы / Шаги INS</div>
+              <div className="font-mono font-bold tabular-nums text-sm text-amber-400">
+                {potholes.length} · {insState.stepsCount} ш.
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setHudOpen(true)}
+                className="px-3 py-1.5 rounded-md bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 transition-colors whitespace-nowrap"
+              >
+                Открыть HUD
+              </button>
+            </div>
+          </div>
+        </main>
+      </div>
+
+      {/* Mobile Bottom Ergonomic Thumb Navigation */}
+      <nav className="md:hidden shrink-0 h-14 border-t border-slate-200 dark:border-emerald-950 bg-white/95 dark:bg-[#0B110D]/95 backdrop-blur-md grid grid-cols-4 items-center z-30">
+        <button
+          type="button"
+          onClick={() => setActiveTab('navigation')}
+          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+            activeTab === 'navigation'
+              ? 'text-emerald-400'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <Navigation className="w-4 h-4" />
+          <span>Навигатор</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('telemetry')}
+          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+            activeTab === 'telemetry'
+              ? 'text-emerald-400'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <Activity className="w-4 h-4" />
+          <span>Телеметрия</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('elevation')}
+          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium ${
+            activeTab === 'elevation'
+              ? 'text-emerald-400'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <Radio className="w-4 h-4" />
+          <span>Рельеф</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setHudOpen(true)}
+          className="h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-slate-500 dark:text-slate-400 hover:text-emerald-400"
+        >
+          <Satellite className="w-4 h-4" />
+          <span>HUD</span>
+        </button>
+      </nav>
+
+      {/* Fullscreen HUD Projection Mode */}
+      {hudOpen && (
+        <HudOverlay
+          speedKmh={currentSpeedKmh}
+          headingDeg={vehicleHeading}
+          gx={currentGx}
+          gy={currentGy}
+          slopePercent={currentSlopePercent}
+          nextStep={nextStep}
+          distanceToStepM={distanceToStepM}
+          remainingDistanceM={remainingDistanceM}
+          recentPothole={recentPothole}
+          onClose={() => setHudOpen(false)}
+        />
+      )}
+
+      {/* Telegram Stars Pro Modal */}
+      {proModalOpen && (
+        <ProModal
+          tgContext={tgContext}
+          workerApiUrl={workerApiUrl}
+          onUnlockedPro={() => setTgContext((prev) => ({ ...prev, isPro: true }))}
+          onClose={() => setProModalOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
