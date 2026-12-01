@@ -21,11 +21,11 @@ interface ExecutionContext {
 }
 
 export interface Env {
-  DB: D1Database;
+  DB?: D1Database;
   ASSETS: Fetcher;
   BOT_TOKEN: string;
-  WEBHOOK_SECRET: string;
-  TELEGRAM_ADMIN_ID: string;
+  TELEGRAM_ADMIN_ID?: string;
+  WEBHOOK_SECRET?: string;
   SUPPORT_CONTACT: string;
   PRO_PRICE_STARS: string;
   MINI_APP_URL?: string;
@@ -57,6 +57,11 @@ interface TelegramUpdate {
 const PRO_SKU = 'pro_navigator_30d';
 const PRO_DURATION_MS = 30 * 24 * 60 * 60 * 1000;
 
+let memorySetupSignature = '';
+let lastWebhookSetupStatus: { ok: boolean; error?: string; webhookUrl?: string } = {
+  ok: false,
+};
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -67,27 +72,38 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders });
     }
 
-    // Auto-ensure D1 schema & Telegram Webhook/Commands/Menu on first visit (zero manual curl needed!)
-    if (env.DB && env.BOT_TOKEN && env.WEBHOOK_SECRET) {
+    // Auto-setup D1 schema + Telegram Webhook/Commands/Menu using ONLY BOT_TOKEN (+ optional TELEGRAM_ADMIN_ID)
+    if (env.BOT_TOKEN) {
       ctx.waitUntil(ensureTelegramSetup(appOrigin, env));
     }
 
     if (url.pathname === '/health') {
+      if (env.BOT_TOKEN) {
+        await ensureTelegramSetup(appOrigin, env);
+      }
       return json(
         {
           ok: true,
           service: 'ifield-navigator-pulse',
           appOrigin,
+          hasBotToken: Boolean(env.BOT_TOKEN),
+          hasAdminId: Boolean(env.TELEGRAM_ADMIN_ID),
+          hasDb: Boolean(env.DB),
+          webhook: lastWebhookSetupStatus,
         },
         200,
         corsHeaders
       );
     }
 
-    // 1. Telegram Bot Webhook (secured by X-Telegram-Bot-Api-Secret-Token)
+    // 1. Telegram Bot Webhook (verified automatically via token derived from BOT_TOKEN + TELEGRAM_ADMIN_ID)
     if (url.pathname === '/telegram/webhook' && request.method === 'POST') {
+      if (!env.BOT_TOKEN) {
+        return new Response('BOT_TOKEN is missing', { status: 500 });
+      }
+      const expectedSecret = await getWebhookSecret(env);
       const secret = request.headers.get('X-Telegram-Bot-Api-Secret-Token') || '';
-      if (!env.WEBHOOK_SECRET || secret !== env.WEBHOOK_SECRET) {
+      if (secret !== expectedSecret) {
         return new Response('Unauthorized', { status: 401 });
       }
       const update = (await request.json()) as TelegramUpdate;
@@ -97,10 +113,17 @@ export default {
 
     // 2. Mini App: Check Pro Entitlement
     if (url.pathname === '/api/entitlement' && request.method === 'GET') {
+      if (!env.BOT_TOKEN) {
+        return json({ error: 'BOT_TOKEN not configured' }, 500, corsHeaders);
+      }
       const initData = request.headers.get('X-Telegram-Init-Data') || '';
       const user = await verifyTelegramInitData(initData, env.BOT_TOKEN);
       if (!user) {
         return json({ error: 'Invalid Telegram initData' }, 401, corsHeaders);
+      }
+
+      if (!env.DB) {
+        return json({ isPro: false, expiresAt: 0 }, 200, corsHeaders);
       }
 
       await ensureSchema(env.DB);
@@ -117,6 +140,9 @@ export default {
 
     // 3. Mini App: Create Telegram Stars (XTR) Invoice Link
     if (url.pathname === '/api/create-invoice' && request.method === 'POST') {
+      if (!env.BOT_TOKEN) {
+        return json({ error: 'BOT_TOKEN not configured' }, 500, corsHeaders);
+      }
       const initData = request.headers.get('X-Telegram-Init-Data') || '';
       const user = await verifyTelegramInitData(initData, env.BOT_TOKEN);
       if (!user) {
@@ -156,6 +182,18 @@ export default {
   },
 };
 
+async function getWebhookSecret(env: Env): Promise<string> {
+  if (env.WEBHOOK_SECRET && env.WEBHOOK_SECRET.trim().length > 0) {
+    return env.WEBHOOK_SECRET.trim();
+  }
+  const raw = `ifield-wh:${env.BOT_TOKEN}:${env.TELEGRAM_ADMIN_ID || ''}`;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 48);
+}
+
 async function ensureSchema(db: D1Database): Promise<void> {
   await db
     .prepare(
@@ -194,23 +232,45 @@ async function ensureSchema(db: D1Database): Promise<void> {
 
 async function ensureTelegramSetup(appOrigin: string, env: Env): Promise<void> {
   try {
-    await ensureSchema(env.DB);
     const webhookUrl = `${appOrigin}/telegram/webhook`;
-    const existing = await env.DB.prepare(
-      "SELECT value FROM bot_config WHERE key = 'webhook_url'"
-    ).first<{ value: string }>();
+    const secretToken = await getWebhookSecret(env);
+    const signature = `${webhookUrl}|${secretToken.slice(0, 10)}`;
 
-    if (existing?.value === webhookUrl) {
+    if (memorySetupSignature === signature && lastWebhookSetupStatus.ok) {
       return;
     }
 
-    const whRes = await callTelegramApi<{ ok: boolean }>(env.BOT_TOKEN, 'setWebhook', {
-      url: webhookUrl,
-      secret_token: env.WEBHOOK_SECRET,
-      allowed_updates: ['message', 'pre_checkout_query'],
-    });
+    if (env.DB) {
+      await ensureSchema(env.DB);
+      const existing = await env.DB.prepare(
+        "SELECT value FROM bot_config WHERE key = 'webhook_sig'"
+      ).first<{ value: string }>();
 
-    if (!whRes.ok) return;
+      if (existing?.value === signature) {
+        memorySetupSignature = signature;
+        lastWebhookSetupStatus = { ok: true, webhookUrl };
+        return;
+      }
+    }
+
+    const whRes = await callTelegramApi<{ ok: boolean; description?: string }>(
+      env.BOT_TOKEN,
+      'setWebhook',
+      {
+        url: webhookUrl,
+        secret_token: secretToken,
+        allowed_updates: ['message', 'pre_checkout_query'],
+      }
+    );
+
+    if (!whRes.ok) {
+      lastWebhookSetupStatus = {
+        ok: false,
+        webhookUrl,
+        error: whRes.description || 'setWebhook failed',
+      };
+      return;
+    }
 
     await callTelegramApi(env.BOT_TOKEN, 'setMyCommands', {
       commands: [
@@ -230,14 +290,22 @@ async function ensureTelegramSetup(appOrigin: string, env: Env): Promise<void> {
       },
     });
 
-    await env.DB.prepare(
-      `INSERT INTO bot_config (key, value) VALUES ('webhook_url', ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
-    )
-      .bind(webhookUrl)
-      .run();
-  } catch {
-    // Non-blocking background setup
+    if (env.DB) {
+      await env.DB.prepare(
+        `INSERT INTO bot_config (key, value) VALUES ('webhook_sig', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      )
+        .bind(signature)
+        .run();
+    }
+
+    memorySetupSignature = signature;
+    lastWebhookSetupStatus = { ok: true, webhookUrl };
+  } catch (err) {
+    lastWebhookSetupStatus = {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Setup error',
+    };
   }
 }
 
@@ -265,49 +333,57 @@ async function handleTelegramUpdate(
   const msg = update.message;
   if (!msg) return;
 
-  await ensureSchema(env.DB);
+  if (env.DB) {
+    await ensureSchema(env.DB);
+  }
 
   // Handle Successful Telegram Stars Payment (Idempotent via D1 PRIMARY KEY)
   if (msg.successful_payment && msg.from) {
     const pay = msg.successful_payment;
     const now = Date.now();
 
-    const insertRes = await env.DB.prepare(
-      `INSERT OR IGNORE INTO star_payments
-       (telegram_payment_charge_id, telegram_user_id, payload, total_amount, currency, status, created_at)
-       VALUES (?, ?, ?, ?, ?, 'paid', ?)`
-    )
-      .bind(
-        pay.telegram_payment_charge_id,
-        msg.from.id,
-        pay.invoice_payload,
-        pay.total_amount,
-        pay.currency,
-        now
+    let isNewPayment = true;
+    if (env.DB) {
+      const insertRes = await env.DB.prepare(
+        `INSERT OR IGNORE INTO star_payments
+         (telegram_payment_charge_id, telegram_user_id, payload, total_amount, currency, status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'paid', ?)`
       )
-      .run();
-
-    if ((insertRes.meta.changes ?? 0) > 0) {
-      const existing = await env.DB.prepare(
-        'SELECT pro_expires_at FROM users WHERE telegram_user_id = ?'
-      )
-        .bind(msg.from.id)
-        .first<{ pro_expires_at: number }>();
-
-      const baseTime = Math.max(now, existing?.pro_expires_at ?? 0);
-      const nextExpiry = baseTime + PRO_DURATION_MS;
-
-      await env.DB.prepare(
-        `INSERT INTO users (telegram_user_id, username, pro_expires_at, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(telegram_user_id) DO UPDATE SET
-           username = excluded.username,
-           pro_expires_at = excluded.pro_expires_at,
-           updated_at = excluded.updated_at`
-      )
-        .bind(msg.from.id, msg.from.username || '', nextExpiry, now)
+        .bind(
+          pay.telegram_payment_charge_id,
+          msg.from.id,
+          pay.invoice_payload,
+          pay.total_amount,
+          pay.currency,
+          now
+        )
         .run();
 
+      isNewPayment = (insertRes.meta.changes ?? 0) > 0;
+      if (isNewPayment) {
+        const existing = await env.DB.prepare(
+          'SELECT pro_expires_at FROM users WHERE telegram_user_id = ?'
+        )
+          .bind(msg.from.id)
+          .first<{ pro_expires_at: number }>();
+
+        const baseTime = Math.max(now, existing?.pro_expires_at ?? 0);
+        const nextExpiry = baseTime + PRO_DURATION_MS;
+
+        await env.DB.prepare(
+          `INSERT INTO users (telegram_user_id, username, pro_expires_at, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(telegram_user_id) DO UPDATE SET
+             username = excluded.username,
+             pro_expires_at = excluded.pro_expires_at,
+             updated_at = excluded.updated_at`
+        )
+          .bind(msg.from.id, msg.from.username || '', nextExpiry, now)
+          .run();
+      }
+    }
+
+    if (isNewPayment) {
       await sendMessage(
         env.BOT_TOKEN,
         msg.chat.id,
@@ -358,6 +434,15 @@ async function handleTelegramUpdate(
   }
 
   if (cmd === '/status' && msg.from) {
+    if (!env.DB) {
+      await sendMessage(
+        env.BOT_TOKEN,
+        msg.chat.id,
+        'База D1 ещё не подключена к Worker (привяжите D1 в Cloudflare с именем DB).'
+      );
+      return;
+    }
+
     const row = await env.DB.prepare(
       'SELECT pro_expires_at FROM users WHERE telegram_user_id = ?'
     )
@@ -393,7 +478,12 @@ async function handleTelegramUpdate(
   }
 
   // Admin-only refund helper: /refund <telegram_payment_charge_id> <user_id>
-  if (cmd === '/refund' && msg.from && String(msg.from.id) === String(env.TELEGRAM_ADMIN_ID)) {
+  if (
+    cmd === '/refund' &&
+    msg.from &&
+    env.TELEGRAM_ADMIN_ID &&
+    String(msg.from.id) === String(env.TELEGRAM_ADMIN_ID)
+  ) {
     const parts = text.split(/\s+/);
     const chargeId = parts[1];
     const targetUserId = parseInt(parts[2] || '', 10);
@@ -416,14 +506,16 @@ async function handleTelegramUpdate(
     );
 
     if (res.ok) {
-      await env.DB.prepare(
-        "UPDATE star_payments SET status = 'refunded' WHERE telegram_payment_charge_id = ?"
-      )
-        .bind(chargeId)
-        .run();
-      await env.DB.prepare('UPDATE users SET pro_expires_at = 0 WHERE telegram_user_id = ?')
-        .bind(targetUserId)
-        .run();
+      if (env.DB) {
+        await env.DB.prepare(
+          "UPDATE star_payments SET status = 'refunded' WHERE telegram_payment_charge_id = ?"
+        )
+          .bind(chargeId)
+          .run();
+        await env.DB.prepare('UPDATE users SET pro_expires_at = 0 WHERE telegram_user_id = ?')
+          .bind(targetUserId)
+          .run();
+      }
       await sendMessage(env.BOT_TOKEN, msg.chat.id, `Возврат выполнен: ${chargeId}`);
     } else {
       await sendMessage(
