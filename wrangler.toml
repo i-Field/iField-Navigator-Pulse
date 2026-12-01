@@ -19,3 +19,29 @@ binding = "DB"
 database_name = "ifield_pulse_db"
 database_id = "cc1d0ece-5b39-4aef-8aa3-7e436babe2f7"
 migrations_dir = "worker/migrations"
+name = "ifield-navigator-pulse"
+main = "worker/src/index.ts"
+compatibility_date = "2026-01-01"
+
+[build]
+command = "npm run build"
+
+[assets]
+directory = "dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = true
+
+[vars]
+SUPPORT_CONTACT = "@ifield_lab"
+PRO_PRICE_STARS = "100"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ifield_pulse_db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "worker/migrations"
+
+# Required Secrets (set in Cloudflare Worker Settings -> Variables and Secrets):
+# - BOT_TOKEN
+# - TELEGRAM_ADMIN_ID
