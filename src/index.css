@@ -1,0 +1,73 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@import "maplibre-gl/dist/maplibre-gl.css";
+
+@layer base {
+  html {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-mirror-vertical {
+  transform: scaleY(-1);
+}
+
+.hud-mirror-horizontal {
+  transform: scaleX(-1);
+}
+
+/* Custom subtle scrollbars for telemetry console */
+.cockpit-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.cockpit-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cockpit-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+
+.cockpit-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+/* Clean MapLibre control theming */
+.maplibregl-ctrl-group {
+  background: rgba(15, 20, 31, 0.88) !important;
+  border: 1px solid rgba(30, 41, 59, 0.9) !important;
+  backdrop-filter: blur(8px);
+}
+
+.maplibregl-ctrl-group button + button {
+  border-top: 1px solid rgba(30, 41, 59, 0.9) !important;
+}
+
+.maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: invert(0.9);
+}
+
+.maplibregl-popup-content {
+  background: #0F141F !important;
+  color: #F1F5F9 !important;
+  border: 1px solid #1E293B !important;
+  border-radius: 10px !important;
+  padding: 10px 12px !important;
+  font-family: 'Plus Jakarta Sans', sans-serif !important;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45) !important;
+}
+
+.maplibregl-popup-tip {
+  border-top-color: #0F141F !important;
+}
